@@ -1,0 +1,54 @@
+{
+  "name": "claude-agent-sentry",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Sentry Agent Tracing spans for Claude Agent SDK runs. Community package, not affiliated with Sentry or Anthropic.",
+  "license": "MIT",
+  "author": "samsonllam",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samsonllam/claude-agent-sentry.git"
+  },
+  "keywords": [
+    "sentry",
+    "claude",
+    "claude-agent-sdk",
+    "agent-tracing",
+    "gen_ai",
+    "observability"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.341",
+    "@sentry/core": "^11.26.0"
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.341",
+    "@sentry/core": "11.26.0",
+    "@sentry/node": "11.26.0",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
