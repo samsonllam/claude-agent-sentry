@@ -9,10 +9,13 @@ Language: code, comments, README, commit messages and PR text are in English.
 - `src/attributes.ts`: span ops and attribute keys, taken from Sentry's conventions.
 - `src/tracer.ts`: `ClaudeAgentTracer`, the state machine that maps SDK messages and hook calls to spans. No I/O.
 - `src/instrument.ts`: `instrumentQuery()`, which wraps the SDK's `query()`, adds hooks and feeds the tracer.
-- `test/`: Vitest tests. They run a real Sentry client with an in-memory transport and no network.
+- `src/query.ts`: the drop-in `query()` export (`claude-agent-sentry/query`).
+- `test/`: Vitest tests. They run a real Sentry client with an in-memory transport and no network. `test/fixtures/recorded/` holds recorded live runs, scrubbed of machine paths.
+- `examples/replay.mjs`: the offline demo. It replays a recorded run and prints the spans.
+- `agent/claims-check.mjs`: an agent that audits the README's numbers against `FINDINGS.md`. It calls a live model, so the Limits below apply.
 - `FINDINGS.md`: append-only log of findings, one line each. Format is in its header.
 
-Commands: `npm test`, `npm run typecheck`, `npm run build`.
+Commands: `npm test`, `npm run typecheck`, `npm run build`, `npm run demo`.
 
 ## Rules
 
