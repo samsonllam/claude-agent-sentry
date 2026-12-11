@@ -139,6 +139,8 @@ export class ClaudeAgentTracer {
    * only the first carries its tokens, so Sentry does not count them twice.
    */
   private readonly countedResponseIds = new Set<string>();
+  /** Tool calls the permission system refused, by tool_use_id. Their spans get `error.type` `permission_denied`. */
+  private readonly deniedToolUseIds = new Set<string>();
 
   constructor(options: ClaudeAgentTracerOptions = {}, prompt?: unknown) {
     this.options = {
@@ -300,6 +302,15 @@ export class ClaudeAgentTracer {
         // (3.7 s in the first recorded run).
         if (message.status === 'requesting') this.root.readyAt = Math.max(this.root.readyAt, at);
         return;
+      case 'permission_denied': {
+        // A refused tool call never runs, so no PostToolUse or PostToolUseFailure hook fires for it. The refusal
+        // reaches the model as an error tool_result. It gets its own error type so that a wrong permission rule
+        // can be told apart from a tool that ran and failed.
+        this.deniedToolUseIds.add(message.tool_use_id);
+        const tool = this.tools.get(message.tool_use_id);
+        if (tool) this.endTool(tool, at, { error: 'permission_denied', result: message.message });
+        return;
+      }
       case 'task_started':
         if (message.tool_use_id) {
           this.agentIdToToolUseId.set(message.task_id, message.tool_use_id);
@@ -376,7 +387,9 @@ export class ClaudeAgentTracer {
       const tool = this.tools.get(block.tool_use_id);
       if (tool && !tool.ended) {
         this.endTool(tool, at, {
-          ...(block.is_error === true ? { error: 'tool_error' } : {}),
+          ...(block.is_error === true
+            ? { error: this.deniedToolUseIds.has(block.tool_use_id) ? 'permission_denied' : 'tool_error' }
+            : {}),
           result: block.content,
         });
       }

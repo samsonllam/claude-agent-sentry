@@ -1,7 +1,7 @@
-// Replays a RECORDED live run (test/fixtures/recorded/2026-12-11-background-subagent.json): the messages that
-// query() yielded and the hook inputs the CLI sent, in their recorded order and at their recorded times. The run used
-// claude-haiku-5-5 and Agent SDK 0.3.341. Replaying it here calls no model and sends nothing: Sentry runs with a
-// placeholder DSN and an in-memory transport. The expected numbers below come from that recording.
+// Replays RECORDED live runs (test/fixtures/recorded/*.json): the messages that query() yielded and the hook inputs
+// the CLI sent, in their recorded order and at their recorded times. The runs used claude-haiku-5-5 and Agent SDK
+// 0.3.341. Replaying them here calls no model and sends nothing: Sentry runs with a placeholder DSN and an
+// in-memory transport. The expected numbers below come from the recordings.
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import type { HookInput, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -17,9 +17,12 @@ interface Entry {
   data: unknown;
 }
 
-const fixture = JSON.parse(
-  readFileSync(new URL('./fixtures/recorded/2026-12-11-background-subagent.json', import.meta.url), 'utf8'),
-) as { record: Entry[] };
+const load = (name: string) =>
+  JSON.parse(readFileSync(new URL(`./fixtures/recorded/${name}.json`, import.meta.url), 'utf8')) as { record: Entry[] };
+// A toy run: two Reads (one fails) and a background subagent.
+const fixture = load('2026-12-11-background-subagent');
+// The claims-check agent, version 1: its compound Bash command was denied by the permission rules.
+const deniedBash = load('2026-12-12-denied-bash');
 
 const T0 = Date.UTC(2026, 11, 11, 0, 0, 0);
 const at = (ms: number) => (T0 + ms) / 1000;
@@ -43,9 +46,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-async function replay(): Promise<ReceivedSpan[]> {
-  const { queryFn } = fakeQuery(steps(fixture.record), ms => vi.setSystemTime(Date.now() + ms));
-  const traced = instrumentQuery(queryFn, { parentSpan: null, agentName: 'live-check' });
+async function replay(run = fixture, agentName = 'live-check'): Promise<ReceivedSpan[]> {
+  const { queryFn } = fakeQuery(steps(run.record), ms => vi.setSystemTime(Date.now() + ms));
+  const traced = instrumentQuery(queryFn, { parentSpan: null, agentName });
   for await (const _ of traced({ prompt: 'recorded', options: {} })) {
     // consume
   }
@@ -113,4 +116,34 @@ test('recorded run: the root span takes the totals of the last of the two result
   expect(root.attributes['gen_ai.usage.output_tokens']).toBe(806);
   expect(root.attributes['gen_ai.cost.total_tokens']).toBeCloseTo(0.0023575749999999998, 12);
   expect(root.end).toBeCloseTo(at(11129), 0);
+});
+
+test('recorded claims-check run: a denied tool call gets error.type permission_denied', async () => {
+  const spans = await replay(deniedBash, 'claims-check');
+  expect(spans).toHaveLength(14);
+
+  const bash = named(spans, 'execute_tool Bash')[0]!;
+  expect(bash.status).toBe('error');
+  expect(bash.attributes['error.type']).toBe('permission_denied');
+  // The call never ran: 5 ms from the PreToolUse hook to the refusal.
+  expect(bash.end - bash.start).toBeLessThan(0.05);
+  // Every other tool call ran and succeeded.
+  const otherTools = spans.filter(span => span.op === 'gen_ai.execute_tool' && span !== bash);
+  expect(otherTools).toHaveLength(7);
+  for (const tool of otherTools) expect(tool.status).toBe('ok');
+});
+
+test('recorded claims-check run: every chat span has real output tokens, and they add up to the run total', async () => {
+  const spans = await replay(deniedBash, 'claims-check');
+  const chats = spans.filter(span => span.op === 'gen_ai.chat');
+  expect(chats.map(chat => chat.attributes['gen_ai.usage.output_tokens'])).toEqual([211, 2788, 521, 276, 4381]);
+
+  const root = named(spans, 'invoke_agent claims-check')[0]!;
+  expect(root.attributes['gen_ai.usage.output_tokens']).toBe(8194);
+  // 17 output tokens and 1446 input tokens are not on any chat span: the CLI's hidden session-title request.
+  expect(8194 - (211 + 2788 + 521 + 276 + 4381)).toBe(17);
+  const chatInput = chats.reduce((sum, chat) => sum + (chat.attributes['gen_ai.usage.input_tokens'] as number), 0);
+  expect((root.attributes['gen_ai.usage.input_tokens'] as number) - chatInput).toBe(1446);
+  // The two long chat spans: planning after the first reads, and writing the report.
+  expect(chats.map(chat => Math.round(chat.end - chat.start))).toEqual([2, 14, 4, 2, 19]);
 });
