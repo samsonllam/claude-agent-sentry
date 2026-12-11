@@ -136,7 +136,9 @@ The package was debugged with its own traces. Each line here has its evidence in
 | Duration | 30.1 to 40.7 s | 22.4 to 30.1 s |
 | Cost per run (SDK estimate) | $0.0068 to $0.0079 | $0.0043 to $0.0056 |
 
-In version 1 the model ran the tests through Bash and wrote compound shell commands that the permission rule refused, in all 3 runs. One run then reported the README's test count as backed without having run anything, and the run was green. The trace shows it as an `execute_tool Bash` span of about 10 ms with error status. Version 2 replaces Bash with one tool that measures the repo, adds an `unverified` status, and sets a session title. What is left is one long `chat` span: thinking is 71% to 84% of the output tokens. Lowering the effort made the runs shorter but they caught fewer stale claims, so the default stays.
+On the same README, one run of each: version 1 took 124924 input tokens and $0.0133, version 2 took 25177 and $0.0079.
+
+In version 1 the model ran the tests through Bash and wrote compound shell commands that the permission rule refused, in every run. One run then reported the README's test count as backed without having run anything, and the run was green. The trace shows it as an `execute_tool Bash` span of about 10 ms with error status. Version 2 replaces Bash with one tool that measures the repo, adds an `unverified` status, and sets a session title. What is left is one long `chat` span: thinking is 71% to 84% of the output tokens. Lowering the effort made the runs shorter but they caught fewer stale claims, so the default stays.
 
 ```sh
 SENTRY_DSN=... node agent/claims-check.mjs
