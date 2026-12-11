@@ -52,7 +52,7 @@ npm install && npm run demo
  7.63s  2.35s      invoke_agent file-counter
  7.63s  1.38s        chat claude-haiku-5-5        1.7K in
  9.01s  0.03s        execute_tool Glob
- 9.05s  0.92s        chat claude-haiku-5-5        1.8K in
+ 9.05s  0.93s        chat claude-haiku-5-5        1.8K in
  7.64s  1.41s    chat claude-haiku-5-5            6.2K in + 92 out
 10.00s  1.12s    chat claude-haiku-5-5            6.8K in + 9 out
 ```

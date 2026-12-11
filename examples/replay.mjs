@@ -24,8 +24,9 @@ Sentry.init({
     }),
 });
 
-// Replay with the recorded clock: entry.t is milliseconds since the run started.
-const t0 = Date.now();
+// Replay with the recorded clock: entry.t is milliseconds since the run started. The start is a fixed instant, so
+// the printed numbers are the same on every run (with Date.now() the rounding of x.xx5 values flipped between runs).
+const t0 = Date.UTC(2026, 11, 11);
 let clock = t0;
 const tracer = new ClaudeAgentTracer({ agentName: fixture.agentName ?? 'live-check', parentSpan: null, now: () => clock });
 for (const entry of fixture.record) {
@@ -47,8 +48,10 @@ const start = Math.min(...spans.map(span => span.start_timestamp));
 const k = n => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
 
 function print(span, depth) {
-  const from = (span.start_timestamp - start).toFixed(2).padStart(5);
-  const duration = `${(span.end_timestamp - span.start_timestamp).toFixed(2)}s`.padStart(6);
+  // Whole milliseconds first: the timestamps are floats in seconds and carry rounding noise.
+  const ms = seconds => Math.round(seconds * 1000);
+  const from = ((ms(span.start_timestamp) - ms(start)) / 1000).toFixed(2).padStart(5);
+  const duration = `${((ms(span.end_timestamp) - ms(span.start_timestamp)) / 1000).toFixed(2)}s`.padStart(6);
   const input = attr(span, 'gen_ai.usage.input_tokens');
   const output = attr(span, 'gen_ai.usage.output_tokens');
   const tokens = input === undefined ? '' : `${k(input)} in${output === undefined ? '' : ` + ${output} out`}`;
