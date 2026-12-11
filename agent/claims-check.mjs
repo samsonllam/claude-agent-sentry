@@ -37,7 +37,7 @@ if (!process.env.SENTRY_DSN) console.error('SENTRY_DSN is not set: the run is tr
 // (FINDINGS.md, 2026-12-12). So the measuring is now a tool of its own: nothing to compose, nothing to refuse.
 const repoFacts = tool(
   'repo_facts',
-  'Measures this repository now: runs the test suite and reads the installed dependency versions. Takes no input.',
+  'Measures this repository now: runs the test suite, reads the installed dependency versions and the Node version, and runs the offline demo. Takes no input.',
   {},
   async () => {
     const lines = [];
@@ -54,6 +54,13 @@ const repoFacts = tool(
     lines.push('Installed versions:');
     for (const name of Object.keys(dependencies)) {
       lines.push(`  ${name}: ${JSON.parse(readFileSync(`${repoRoot}node_modules/${name}/package.json`, 'utf8')).version}`);
+    }
+    lines.push(`Node: ${process.version}`);
+    try {
+      const { stdout } = await promisify(execFile)('node', ['examples/replay.mjs'], { cwd: repoRoot });
+      lines.push('Output of the offline demo (node examples/replay.mjs):', stdout);
+    } catch (error) {
+      lines.push(`The demo failed: ${String(error).slice(0, 300)}`);
     }
     return { content: [{ type: 'text', text: lines.join('\n') }] };
   },
