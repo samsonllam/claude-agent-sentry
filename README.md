@@ -3,7 +3,7 @@
 Sentry Agent Tracing spans for [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/) runs.
 
 > **Community package.** It is not affiliated with, endorsed by or supported by Sentry or Anthropic.
-> **Version 0, not on npm yet.** It has only been tested against hand-written message sequences, not a live run. See [Status](#status).
+> **Version 0, not on npm yet.** It has been tested against hand-written message sequences and one recorded live run. See [Status](#status).
 
 It wraps the SDK's `query()` and turns each run into the span tree that Sentry's [Agent Tracing](https://docs.sentry.io/platforms/javascript/guides/node/agent-tracing/manual-instrumentation/) expects. It is a standalone answer to [getsentry/sentry-javascript#19273](https://github.com/getsentry/sentry-javascript/issues/19273), "Add instrumentation for `@anthropic-ai/claude-agent-sdk`".
 
@@ -56,6 +56,8 @@ invoke_agent {agentName}           gen_ai.invoke_agent
 └─ chat {model}
 ```
 
+Agent calls run in the background by default. The `execute_tool Agent` span then covers only the launch (the call returns `async_launched` within milliseconds), and the subagent's `invoke_agent` span, its child, ends after it.
+
 | Span | Source in the SDK | Timing |
 | - | - | - |
 | `invoke_agent` (root) | the `query()` call | from the call to the end of the stream |
@@ -75,21 +77,23 @@ Subagent `invoke_agent` spans carry no token counts, so Sentry does not count th
 
 ## Status
 
-What exists and was run in this repo: the mapping, and 16 Vitest tests that feed **hand-written** message and hook sequences through a fake `query()` and check the spans that Sentry's client hands to an in-memory transport. The tests use `@sentry/node` 11.26.0 and the types of `@anthropic-ai/claude-agent-sdk` 0.3.341. No test calls a model or the network.
+What exists and was run in this repo: the mapping, and 20 Vitest tests. 16 feed **hand-written** message and hook sequences through a fake `query()`. 4 replay **one recorded live run** (`test/fixtures/recorded/`, claude-haiku-5-5, two Reads of which one fails, one background subagent, `includePartialMessages: true`). All of them check the spans that Sentry's client hands to an in-memory transport. The tests use `@sentry/node` 11.26.0 and `@anthropic-ai/claude-agent-sdk` 0.3.341. No test calls a model or the network.
+
+The live run also showed that `modelUsage.inputTokens` leaves cached tokens out, as the API's `input_tokens` does (14 next to 18375 cache reads).
 
 Not verified yet:
 
-- That a live SDK run emits messages and hooks in the orders the fixtures assume.
 - That the spans look right in Sentry's Agent Tracing UI.
-- That `modelUsage.inputTokens` leaves cached tokens out, as the API's `input_tokens` does. The SDK types do not say. The root span's input total depends on it.
+- Any live run other than the recorded one: other models, longer runs, foreground subagents.
 
 ## Known limits
 
-- **Output tokens per `chat` span.** The SDK docs say an assistant message's `output_tokens` is a placeholder. So `chat` spans carry no output count, unless you set `includePartialMessages: true`; then the count comes from the `message_delta` stream event. The root span always has the run's output total.
-- **Subagent responses.** By default the SDK forwards only subagent messages that contain tool calls. A subagent response with only text (often its last one) has no `chat` span unless you set `forwardSubagentText: true`.
+- **Output tokens per `chat` span.** The SDK docs say an assistant message's `output_tokens` is a placeholder. So `chat` spans carry no output count, unless you set `includePartialMessages: true`; then the count comes from the `message_delta` stream event. In the recorded run, subagent responses had no stream events, so subagent `chat` spans have no output count even then. The root span always has the run's output total.
+- **Token totals.** In the recorded run, the root span's totals (from `modelUsage`) were 1368 input tokens higher than the sum of the `chat` spans. Which request they belong to is not known.
+- **Subagent responses.** The SDK docs say that by default only subagent messages with tool calls are forwarded, so a text-only subagent response would have no `chat` span unless you set `forwardSubagentText: true`. In the recorded run, the background subagent's final text response was forwarded without it.
 - **No request content on `chat` spans.** The SDK stream does not carry the full request sent to the model, so `gen_ai.input.messages` is only set on the root span (the prompt, when it is a string).
 - **Tools cut off by the end of a run** end with status `cancelled`. Sentry reports `cancelled` streamed spans as `ok`.
-- **Not tested:** streaming input mode (several turns per `query()`), session resume, background subagents, the SDK's own OpenTelemetry export running at the same time, and Node versions other than the one used here.
+- **Not tested:** streaming input mode (several turns per `query()`), session resume, the SDK's own OpenTelemetry export running at the same time, and Node versions other than the one used here.
 - ESM only, like the SDK.
 
 ## Development

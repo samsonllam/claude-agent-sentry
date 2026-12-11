@@ -129,6 +129,11 @@ export class ClaudeAgentTracer {
   private readonly streamUsage = new Map<string, StreamUsage>();
   /** Message id of the response being streamed in each context, keyed by parent_tool_use_id ('' for the root). */
   private readonly streamingMessageIds = new Map<string, string>();
+  /**
+   * Response ids whose input tokens are already on a chat span. If one response ever ends up on two chat spans,
+   * only the first carries its tokens, so Sentry does not count them twice.
+   */
+  private readonly countedResponseIds = new Set<string>();
 
   constructor(options: ClaudeAgentTracerOptions = {}, prompt?: unknown) {
     this.options = {
@@ -325,7 +330,8 @@ export class ClaudeAgentTracer {
     if (!chat) chat = this.startChat(context, messageId, apiMessage);
     chat.lastChunkAt = at;
 
-    if (chat.inputTokens === undefined && apiMessage.usage) {
+    if (chat.inputTokens === undefined && apiMessage.usage && !this.countedResponseIds.has(messageId)) {
+      this.countedResponseIds.add(messageId);
       // Per the SDK cost-tracking docs, every message of one response carries the same usage, and its input and
       // cache counts are accurate. Its output_tokens is a placeholder, so it is not used here.
       const usage = inputUsageAttributes(apiMessage.usage);
@@ -365,7 +371,10 @@ export class ClaudeAgentTracer {
       }
     }
     if (context && sawToolResult) {
-      if (context.currentChat) this.endChat(context.currentChat);
+      // The open chat is not ended here. The SDK runs a tool while the response that asked for it is still
+      // streaming, so more of that response (another tool_use block, then message_delta) can arrive after this
+      // tool_result. Seen in a live run (FINDINGS.md, 2026-12-11). The chat ends when the next response, the
+      // result or the end of the run arrives; its end time is its last message either way.
       context.readyAt = at;
       context.lastActivityAt = at;
     }
@@ -561,6 +570,10 @@ export class ClaudeAgentTracer {
     if (!tool) return undefined;
 
     const agentName = tool.subagentType ?? this.subagentTypes.get(toolUseId) ?? 'general-purpose';
+    // The subagent span is a child of the Agent tool call that started it, even when the subagent runs in the
+    // background. Agent calls run in the background by default: the tool call returns `async_launched` within
+    // milliseconds, so this span outlives its parent. OpenTelemetry allows a child to end after its parent, and
+    // the tool call is still what caused the subagent, so the span is not moved to the root.
     const span = startInactiveSpan({
       name: `invoke_agent ${agentName}`,
       op: OP_INVOKE_AGENT,
@@ -620,8 +633,9 @@ function inputUsageAttributes(usage: ApiUsage): SpanAttributes {
 }
 
 /**
- * Sums `modelUsage` over models. Assumes `inputTokens` leaves cached tokens out, as the API's `input_tokens` does.
- * The SDK type does not say so; check it against a live run.
+ * Sums `modelUsage` over models. `inputTokens` leaves cached tokens out, as the API's `input_tokens` does. The SDK
+ * type does not say so; a live run showed it (inputTokens 14 next to cacheReadInputTokens 18375, FINDINGS.md
+ * 2026-12-11).
  */
 function modelUsageAttributes(modelUsage: Record<string, ModelUsage> | undefined): SpanAttributes {
   if (!modelUsage) return {};

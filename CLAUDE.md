@@ -29,7 +29,7 @@ Commands: `npm test`, `npm run typecheck`, `npm run build`.
 ## Limits
 
 - Do not run the Agent SDK against a live model unless Samson has said which account pays for it.
-- Do not create a Sentry account or use a real DSN. Tests use a placeholder DSN with an in-memory transport, which sends nothing.
+- Do not create a Sentry account. Use a real DSN only for a live run Samson has approved, pass it as an env var for that command, and never write it into a file. Tests use a placeholder DSN with an in-memory transport, which sends nothing.
 - Do not push, publish to npm, open issues or pull requests, or comment anywhere without Samson's go-ahead.
 - GitHub reads: `GH_TOKEN=$(gh auth token --user samsonllam) gh ...` per command. Never `gh auth switch`.
 - Commits use the samsonllam noreply address. Check `git config user.email` before committing.
