@@ -10,12 +10,13 @@ Language: code, comments, README, commit messages and PR text are in English.
 - `src/tracer.ts`: `ClaudeAgentTracer`, the state machine that maps SDK messages and hook calls to spans. No I/O.
 - `src/instrument.ts`: `instrumentQuery()`, which wraps the SDK's `query()`, adds hooks and feeds the tracer.
 - `test/`: Vitest tests. They run a real Sentry client with an in-memory transport and no network.
+- `FINDINGS.md`: append-only log of findings, one line each. Format is in its header.
 
 Commands: `npm test`, `npm run typecheck`, `npm run build`.
 
 ## Rules
 
-- "Done" means it was run and the output was looked at. A change is not done because it compiles or because a test was written. Say what was run and what it printed.
+- "Done" means it was run and the output was looked at. A change is not done because it compiles or because a test was written. Say what was run and what it printed. Before reporting a piece of work as done, append its findings to `FINDINGS.md`, or say "no new finding" in the report.
 - Every number in the README, a changelog or a post was measured in this repo, with the command that produced it. No estimates, no numbers from memory.
 - Hand-written fixtures must say so at the top of the file. A test that passes on a hand-written fixture is not evidence that a live run works. Only a recorded live run is.
 - Look up current docs before using a library API. Read the installed `.d.ts` files of `@anthropic-ai/claude-agent-sdk` and `@sentry/core` rather than relying on memory.
