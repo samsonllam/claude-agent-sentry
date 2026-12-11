@@ -1,5 +1,7 @@
 # claude-agent-sentry
 
+[![CI](https://github.com/samsonllam/claude-agent-sentry/actions/workflows/ci.yml/badge.svg)](https://github.com/samsonllam/claude-agent-sentry/actions/workflows/ci.yml)
+
 Sentry Agent Tracing for [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/) runs: every model call, tool call and subagent of a `query()` becomes a span in Sentry, with tokens and cost.
 
 > **Community package.** It is not affiliated with, endorsed by or supported by Sentry or Anthropic.
