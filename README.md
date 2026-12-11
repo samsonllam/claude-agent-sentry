@@ -118,7 +118,7 @@ Subagent `invoke_agent` spans carry no token counts, so Sentry does not count th
 
 ## What the traces found
 
-The package was debugged with its own traces. Each line here has its evidence in [FINDINGS.md](FINDINGS.md).
+The package was debugged with its own traces. Each line here has its evidence in [FINDINGS.md](FINDINGS.md). The write-up with the Sentry screenshots is [on DEV](https://dev.to/samsonllam/sentry-had-no-tracing-for-the-claude-agent-sdk-i-built-it-and-the-traces-caught-my-agent-passing-3kj3).
 
 - **A hidden model call in every run.** The run total on the root span was higher than the sum of the `chat` spans, by the same 1368 input tokens in three runs. The cause: the Claude Code CLI makes a request of its own to write a session title. It is billed in the run total but never appears in the message stream. Passing `title` in the `query()` options skips it. On a two-request run that took the SDK's cost estimate from $0.00067 to $0.00046.
 - **A double-counted response.** The first live trace showed two `chat` spans with the same response id, each carrying the response's 5012 input tokens. The tracer ended the span at the first tool result while the response was still streaming. Fixed, and pinned by a recorded fixture.
