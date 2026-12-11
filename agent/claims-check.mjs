@@ -9,6 +9,7 @@
 // Usage: node agent/claims-check.mjs [--record <file>]
 //   SENTRY_DSN     send the trace to this Sentry project (optional)
 //   CLAIMS_MODEL   model to use (default claude-haiku-5-5)
+//   CLAIMS_EFFORT  reasoning effort, e.g. low (default: the model's own)
 import * as Sentry from '@sentry/node';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
 import { execFile } from 'node:child_process';
@@ -120,6 +121,8 @@ try {
       persistSession: false,
       // Skips the CLI's hidden request that writes a session title (1446 input tokens per run in version 1).
       title: 'claims-check',
+      // Optional. `low` made 3 traced runs shorter (15 to 28 s against 22 to 30 s) but they caught fewer stale claims.
+      ...(process.env.CLAIMS_EFFORT ? { effort: process.env.CLAIMS_EFFORT } : {}),
       tools: ['Read', 'Grep', 'Glob'],
       mcpServers: { checks: createSdkMcpServer({ name: 'checks', tools: [repoFacts] }) },
       allowedTools: ['Read', 'Grep', 'Glob', 'mcp__checks__repo_facts'],
