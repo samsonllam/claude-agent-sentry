@@ -153,7 +153,7 @@ What was run in this repo:
 
 Not verified yet:
 
-- Models other than claude-haiku-5-5, runs longer than about 54 s, foreground subagents, MCP servers outside the process.
+- Models other than claude-haiku-5-5, runs longer than about a minute, foreground subagents, MCP servers outside the process.
 - Streaming input mode (several turns per `query()`), session resume, and the SDK's own OpenTelemetry export running at the same time.
 - Node versions other than 22, and `@sentry/core` versions other than 11.26.0.
 
