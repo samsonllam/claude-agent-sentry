@@ -21,6 +21,8 @@ import {
   GEN_AI_RESPONSE_FINISH_REASONS,
   GEN_AI_RESPONSE_ID,
   GEN_AI_RESPONSE_MODEL,
+  GEN_AI_RESPONSE_STREAMING,
+  GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK,
   GEN_AI_TOOL_CALL_ARGUMENTS,
   GEN_AI_TOOL_CALL_ID,
   GEN_AI_TOOL_CALL_RESULT,
@@ -72,6 +74,7 @@ interface ChatState {
   span: Span;
   messageId: string;
   context: AgentContext;
+  startedAt: number;
   lastChunkAt: number;
   /** Sentry-style input total (cache included), once known. */
   inputTokens?: number;
@@ -90,6 +93,8 @@ interface ToolState {
 }
 
 interface StreamUsage {
+  /** When `message_start` arrived: the first chunk of the response. */
+  firstChunkAt?: number;
   outputTokens?: number;
   stopReason?: string;
 }
@@ -289,6 +294,12 @@ export class ClaudeAgentTracer {
       case 'init':
         this.root.requestModel ??= message.model;
         return;
+      case 'status':
+        // `requesting` marks the moment the main agent's next model request goes out. It is a better start for the
+        // next chat span than the last tool result, and for the first one it leaves the CLI's startup time out
+        // (3.7 s in the first recorded run).
+        if (message.status === 'requesting') this.root.readyAt = Math.max(this.root.readyAt, at);
+        return;
       case 'task_started':
         if (message.tool_use_id) {
           this.agentIdToToolUseId.set(message.task_id, message.tool_use_id);
@@ -385,6 +396,7 @@ export class ClaudeAgentTracer {
     const event = message.event as unknown as { type: string; message?: { id?: string }; usage?: { output_tokens?: number }; delta?: { stop_reason?: string | null } };
     if (event.type === 'message_start' && event.message?.id) {
       this.streamingMessageIds.set(key, event.message.id);
+      this.streamUsage.set(event.message.id, { firstChunkAt: at });
       return;
     }
     if (event.type === 'message_delta') {
@@ -449,6 +461,7 @@ export class ClaudeAgentTracer {
       span,
       messageId,
       context,
+      startedAt: context.readyAt,
       lastChunkAt: context.readyAt,
       outputParts: [],
     };
@@ -461,6 +474,12 @@ export class ClaudeAgentTracer {
     if (context.currentChat === chat) context.currentChat = undefined;
 
     const streamed = this.streamUsage.get(chat.messageId);
+    if (streamed) {
+      chat.span.setAttribute(GEN_AI_RESPONSE_STREAMING, true);
+      if (streamed.firstChunkAt !== undefined && streamed.firstChunkAt >= chat.startedAt) {
+        chat.span.setAttribute(GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, (streamed.firstChunkAt - chat.startedAt) / 1000);
+      }
+    }
     if (streamed?.outputTokens !== undefined) {
       chat.span.setAttribute(GEN_AI_USAGE_OUTPUT_TOKENS, streamed.outputTokens);
       if (chat.inputTokens !== undefined) {

@@ -381,7 +381,38 @@ describe('stream events', () => {
       'gen_ai.usage.output_tokens': 37,
       'gen_ai.usage.total_tokens': 137,
       'gen_ai.response.finish_reasons': '["end_turn"]',
+      'gen_ai.response.streaming': true,
     });
+  });
+
+  test('a `requesting` status sets the chat start, and message_start gives the time to first chunk', async () => {
+    const requesting = { type: 'system', subtype: 'status', status: 'requesting', session_id: f.SESSION_ID, uuid: 'u-status' };
+    const { spans } = await run([
+      { advance: 3000 },
+      { message: requesting as never },
+      { advance: 800 },
+      { message: f.streamEvent({ type: 'message_start', message: { id: 'msg_1' } }) },
+      { advance: 200 },
+      { message: f.assistant('msg_1', [f.text('Hi')], { input_tokens: 10, output_tokens: 1 }) },
+      { message: f.streamEvent({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }) },
+      { message: f.result({}) },
+    ]);
+    const chat = one(spans, 'chat claude-sonnet-5-5');
+    // The 3 s before the request went out (CLI startup) are not part of the chat span.
+    expect(chat.start).toBeCloseTo(seconds(3000), 3);
+    expect(chat.end).toBeCloseTo(seconds(4000), 3);
+    expect(chat.attributes['gen_ai.response.time_to_first_chunk']).toBeCloseTo(0.8, 3);
+  });
+
+  test('without stream events a chat span has no streaming attributes', async () => {
+    const { spans } = await run([
+      { message: f.assistant('msg_1', [f.text('Hi')], { input_tokens: 10, output_tokens: 1 }) },
+      { message: f.result({}) },
+    ]);
+    const chat = one(spans, 'chat claude-sonnet-5-5');
+    expect(chat.attributes).not.toHaveProperty('gen_ai.response.streaming');
+    expect(chat.attributes).not.toHaveProperty('gen_ai.response.time_to_first_chunk');
+    expect(chat.attributes).not.toHaveProperty('gen_ai.usage.output_tokens');
   });
 });
 
@@ -466,10 +497,64 @@ describe('wrapper', () => {
     expect(calls.options?.hooks?.SubagentStop).toHaveLength(1);
   });
 
+  const streamScript = (): Step[] => [
+    { message: f.streamEvent({ type: 'message_start', message: { id: 'msg_1' } }) },
+    { message: f.assistant('msg_1', [f.text('Hi')], { input_tokens: 10, output_tokens: 1 }) },
+    { message: f.streamEvent({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 7 } }) },
+    { message: f.result({}) },
+  ];
+
+  async function runWith(options: Record<string, unknown> | undefined, instrumentOptions = {}) {
+    const { queryFn, calls } = fakeQuery(streamScript(), advance);
+    const traced = instrumentQuery(queryFn, { parentSpan: null, ...instrumentOptions });
+    const types: string[] = [];
+    for await (const message of traced({ prompt: 'x', ...(options ? { options } : {}) })) types.push(message.type);
+    return { calls, types, spans: await receivedSpans() };
+  }
+
+  test('by default turns includePartialMessages on, hides the stream events and reports output tokens', async () => {
+    const { calls, types, spans } = await runWith(undefined);
+    expect(calls.options?.includePartialMessages).toBe(true);
+    expect(types).toEqual(['assistant', 'result']);
+    expect(one(spans, 'chat claude-sonnet-5-5').attributes['gen_ai.usage.output_tokens']).toBe(7);
+  });
+
+  test('a caller who sets includePartialMessages keeps the stream events', async () => {
+    const { calls, types } = await runWith({ includePartialMessages: true });
+    expect(calls.options?.includePartialMessages).toBe(true);
+    expect(types).toEqual(['stream_event', 'assistant', 'stream_event', 'result']);
+  });
+
+  test('an explicit includePartialMessages: false and streamUsage: false are left alone', async () => {
+    expect((await runWith({ includePartialMessages: false })).calls.options?.includePartialMessages).toBe(false);
+    const off = await runWith({}, { streamUsage: false });
+    expect(off.calls.options).not.toHaveProperty('includePartialMessages');
+    expect(off.types).toEqual(['stream_event', 'assistant', 'stream_event', 'result']);
+  });
+
+  test('a message the tracer cannot handle does not break the run', async () => {
+    const broken = { type: 'assistant', message: null, parent_tool_use_id: null, session_id: f.SESSION_ID, uuid: 'u-broken' };
+    const { queryFn } = fakeQuery([{ message: broken as never }, { message: f.result({}) }], advance);
+    const traced = instrumentQuery(queryFn, { parentSpan: null });
+    const types: string[] = [];
+    for await (const message of traced({ prompt: 'x' })) types.push(message.type);
+    expect(types).toEqual(['assistant', 'result']);
+    expect(one(await receivedSpans(), 'invoke_agent claude-agent').status).toBe('ok');
+  });
+
   test('mergeHooks leaves the input untouched', () => {
     const user = { Stop: [{ hooks: [] }] };
     const merged = mergeHooks(user, { Stop: [{ hooks: [] }] });
     expect(user.Stop).toHaveLength(1);
     expect(merged?.Stop).toHaveLength(2);
+  });
+});
+
+describe('drop-in query', () => {
+  test('claude-agent-sentry/query exports a wrapped query()', async () => {
+    const dropIn = await import('../src/query.js');
+    const sdk = await import('@anthropic-ai/claude-agent-sdk');
+    expect(typeof dropIn.query).toBe('function');
+    expect(dropIn.query).not.toBe(sdk.query);
   });
 });

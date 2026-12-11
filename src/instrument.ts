@@ -2,7 +2,17 @@ import type { HookCallbackMatcher, HookEvent, Options, Query, SDKMessage, SDKUse
 import { ClaudeAgentTracer } from './tracer.js';
 import type { ClaudeAgentTracerOptions } from './tracer.js';
 
-export type InstrumentOptions = Omit<ClaudeAgentTracerOptions, 'now'>;
+export interface InstrumentOptions extends Omit<ClaudeAgentTracerOptions, 'now'> {
+  /**
+   * Get real output token counts for `chat` spans. Default `true`.
+   *
+   * The SDK only reports a response's real output tokens in its `message_delta` stream event, and only sends stream
+   * events when `includePartialMessages` is on. So when this is `true` and you have not set `includePartialMessages`
+   * yourself, the wrapper turns it on and keeps the extra `stream_event` messages out of your loop: you see the
+   * same messages as without the wrapper. Set it to `false` to leave `includePartialMessages` alone.
+   */
+  streamUsage?: boolean;
+}
 
 type QueryParams = { prompt: string | AsyncIterable<SDKUserMessage>; options?: Options };
 type QueryFunction = (params: QueryParams) => Query;
@@ -19,23 +29,32 @@ type QueryFunction = (params: QueryParams) => Query;
  * ```
  *
  * The wrapper adds observe-only hooks (PreToolUse, PostToolUse, PostToolUseFailure, SubagentStop) after any hooks
- * you pass, and reads the message stream as you consume it. It does not change any other option. The spans end
- * when the stream ends, throws, or you stop iterating.
+ * you pass, and reads the message stream as you consume it. Unless you set `includePartialMessages` or pass
+ * `streamUsage: false`, it also turns `includePartialMessages` on and hides the stream events from you (see
+ * `InstrumentOptions.streamUsage`). It does not change any other option. The spans end when the stream ends,
+ * throws, or you stop iterating.
  */
 export function instrumentQuery<F extends QueryFunction>(queryFn: F, instrumentOptions: InstrumentOptions = {}): F {
+  const { streamUsage = true, ...tracerOptions } = instrumentOptions;
   const traced = (params: QueryParams): Query => {
-    const tracer = new ClaudeAgentTracer(instrumentOptions, params.prompt);
+    const tracer = new ClaudeAgentTracer(tracerOptions, params.prompt);
+    // Only when the caller left `includePartialMessages` unset: an explicit `false` is the caller's choice.
+    const addPartialMessages = streamUsage && params.options?.includePartialMessages === undefined;
     let query: Query;
     try {
       query = queryFn({
         ...params,
-        options: { ...params.options, hooks: mergeHooks(params.options?.hooks, tracer.hooks()) },
+        options: {
+          ...params.options,
+          ...(addPartialMessages ? { includePartialMessages: true } : {}),
+          hooks: mergeHooks(params.options?.hooks, tracer.hooks()),
+        },
       });
     } catch (error) {
       tracer.finish(error);
       throw error;
     }
-    return wrapQuery(query, tracer);
+    return wrapQuery(query, tracer, addPartialMessages);
   };
   return traced as F;
 }
@@ -55,7 +74,7 @@ export function mergeHooks(
  * Returns an object that behaves like the SDK's Query: iterating it feeds the tracer, and every other member
  * (interrupt(), setPermissionMode(), ...) goes to the original query.
  */
-function wrapQuery(query: Query, tracer: ClaudeAgentTracer): Query {
+function wrapQuery(query: Query, tracer: ClaudeAgentTracer, hideStreamEvents: boolean): Query {
   let done = false;
 
   async function* iterate(): AsyncGenerator<SDKMessage, void> {
@@ -67,7 +86,13 @@ function wrapQuery(query: Query, tracer: ClaudeAgentTracer): Query {
           done = true;
           return;
         }
-        tracer.handleMessage(next.value);
+        try {
+          tracer.handleMessage(next.value);
+        } catch {
+          // Tracing must never break the agent run.
+        }
+        // Stream events the caller did not ask for (see `streamUsage`) stay inside the wrapper.
+        if (hideStreamEvents && next.value.type === 'stream_event') continue;
         yield next.value;
       }
     } catch (caught) {

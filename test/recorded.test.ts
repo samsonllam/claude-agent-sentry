@@ -66,8 +66,11 @@ test('recorded run: one chat span per response, even when tools run while the re
   expect(first.attributes['gen_ai.usage.input_tokens']).toBe(5012);
   expect(first.attributes['gen_ai.usage.output_tokens']).toBe(344);
   expect(first.attributes['gen_ai.response.finish_reasons']).toBe('["tool_use"]');
-  expect(first.start).toBeCloseTo(at(0), 3);
+  // It starts at the `requesting` status (3.735 s), not at the start of the run: the CLI was starting up until then.
+  expect(first.start).toBeCloseTo(at(3735), 3);
   expect(first.end).toBeCloseTo(at(5932), 3);
+  expect(first.attributes['gen_ai.response.streaming']).toBe(true);
+  expect(first.attributes['gen_ai.response.time_to_first_chunk']).toBeCloseTo(0.983, 3);
 
   const inputSum = chats.reduce((sum, chat) => sum + (chat.attributes['gen_ai.usage.input_tokens'] as number), 0);
   expect(inputSum).toBe(27070);
