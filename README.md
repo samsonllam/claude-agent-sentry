@@ -81,10 +81,12 @@ What exists and was run in this repo: the mapping, and 20 Vitest tests. 16 feed 
 
 The live run also showed that `modelUsage.inputTokens` leaves cached tokens out, as the API's `input_tokens` does (14 next to 18375 cache reads).
 
+A second live run with the same script was sent to a real Sentry project. Sentry's Agents view showed it as one conversation with 6 LLM calls, 1 error (the failed Read) and the background subagent nested under its Agent call.
+
 Not verified yet:
 
-- That the spans look right in Sentry's Agent Tracing UI.
-- Any live run other than the recorded one: other models, longer runs, foreground subagents.
+- How Sentry's Agents view looks with `recordInputs` / `recordOutputs` on. With them off, the conversation is titled "Untitled conversation".
+- Any live run other than these two: other models, longer runs, foreground subagents.
 
 ## Known limits
 
