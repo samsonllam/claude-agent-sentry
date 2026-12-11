@@ -10,12 +10,16 @@
 //   SENTRY_DSN     send the trace to this Sentry project (optional)
 //   CLAIMS_MODEL   model to use (default claude-haiku-5-5)
 import * as Sentry from '@sentry/node';
-import { query } from '@anthropic-ai/claude-agent-sdk';
-import { writeFileSync } from 'node:fs';
+import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { instrumentQuery } from '../dist/index.js';
 
-const VERSION = 1;
+const VERSION = 2;
 const MODEL = process.env.CLAIMS_MODEL ?? 'claude-haiku-5-5';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const recordTo = process.argv.includes('--record') ? process.argv[process.argv.indexOf('--record') + 1] : undefined;
@@ -27,14 +31,45 @@ Sentry.init({
 });
 if (!process.env.SENTRY_DSN) console.error('SENTRY_DSN is not set: the run is traced but nothing is sent.');
 
+// Version 1 let the model run the tests through Bash. In all 3 traced runs it wrote a compound shell command that
+// the permission rule refused, and one run then reported the test count as backed without having run anything
+// (FINDINGS.md, 2026-12-12). So the measuring is now a tool of its own: nothing to compose, nothing to refuse.
+const repoFacts = tool(
+  'repo_facts',
+  'Measures this repository now: runs the test suite and reads the installed dependency versions. Takes no input.',
+  {},
+  async () => {
+    const lines = [];
+    try {
+      const reportFile = join(mkdtempSync(join(tmpdir(), 'claims-check-')), 'vitest.json');
+      await promisify(execFile)('npx', ['vitest', 'run', '--reporter=json', `--outputFile=${reportFile}`], { cwd: repoRoot });
+      const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+      lines.push(`Tests: ${report.numPassedTests} passed, ${report.numFailedTests} failed, ${report.numTotalTests} total, in ${report.testResults.length} files.`);
+      for (const file of report.testResults) lines.push(`  ${file.name.replace(repoRoot, '')}: ${file.assertionResults.length} tests`);
+    } catch (error) {
+      lines.push(`The test run failed: ${String(error).slice(0, 300)}`);
+    }
+    const dependencies = JSON.parse(readFileSync(`${repoRoot}package.json`, 'utf8')).devDependencies;
+    lines.push('Installed versions:');
+    for (const name of Object.keys(dependencies)) {
+      lines.push(`  ${name}: ${JSON.parse(readFileSync(`${repoRoot}node_modules/${name}/package.json`, 'utf8')).version}`);
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] };
+  },
+);
+
 const prompt = `You are auditing the documentation of this repository before a release.
 
 The rule: every number in README.md must be backed by a line in FINDINGS.md, and must still be true.
 
-1. Read README.md and list every measured claim that contains a number: test counts, token counts, costs, durations, version numbers of dependencies.
-2. For each claim, find the line in FINDINGS.md that backs it.
-3. Run the tests to confirm the test count.
-4. Report every claim as "backed", "stale" (FINDINGS.md or the test run now says something different) or "unbacked" (no finding).`;
+1. Read README.md and FINDINGS.md, and call the repo_facts tool. Do all three in your first turn.
+2. List every measured claim in README.md that contains a number: test counts, token counts, costs, durations, version numbers of dependencies.
+3. Give each claim one status:
+   - "backed": a FINDINGS.md line or repo_facts supports it.
+   - "stale": a later FINDINGS.md line or repo_facts now says something different.
+   - "unbacked": nothing supports it.
+   - "unverified": you could not run the check that would decide it. Never report such a claim as backed.
+Keep each evidence note under 15 words: the date of the FINDINGS.md line, or the repo_facts value.`;
 
 const schema = {
   type: 'object',
@@ -47,7 +82,7 @@ const schema = {
         required: ['claim', 'status', 'evidence'],
         properties: {
           claim: { type: 'string', description: 'The claim as the README states it, shortened.' },
-          status: { type: 'string', enum: ['backed', 'stale', 'unbacked'] },
+          status: { type: 'string', enum: ['backed', 'stale', 'unbacked', 'unverified'] },
           evidence: { type: 'string', description: 'The date of the FINDINGS.md line, or what was run, or why there is none.' },
         },
       },
@@ -61,7 +96,18 @@ const record = [];
 const log = (kind, data) => recordTo && record.push({ t: Date.now() - t0, kind, data });
 const recordHook = event => [{ hooks: [async input => (log(`hook:${event}`, input), {})] }];
 
-const tracedQuery = instrumentQuery(query, { agentName: 'claims-check' });
+// The recorder sits under the tracing wrapper, so it sees what the SDK really sends (stream events included).
+const recordingQuery = params => {
+  const run = query(params);
+  if (!recordTo) return run;
+  return (async function* () {
+    for await (const message of run) {
+      log('message', message);
+      yield message;
+    }
+  })();
+};
+const tracedQuery = instrumentQuery(recordingQuery, { agentName: 'claims-check' });
 
 let result;
 try {
@@ -72,8 +118,11 @@ try {
       cwd: repoRoot,
       settingSources: [],
       persistSession: false,
-      tools: ['Read', 'Grep', 'Glob', 'Bash'],
-      allowedTools: ['Read', 'Grep', 'Glob', 'Bash(npm test)'],
+      // Skips the CLI's hidden request that writes a session title (1446 input tokens per run in version 1).
+      title: 'claims-check',
+      tools: ['Read', 'Grep', 'Glob'],
+      mcpServers: { checks: createSdkMcpServer({ name: 'checks', tools: [repoFacts] }) },
+      allowedTools: ['Read', 'Grep', 'Glob', 'mcp__checks__repo_facts'],
       permissionMode: 'dontAsk',
       outputFormat: { type: 'json_schema', schema },
       maxTurns: 40,
@@ -83,10 +132,9 @@ try {
         : {},
     },
   })) {
-    log('message', message);
     if (message.type === 'assistant') {
       for (const block of message.message.content) {
-        if (block.type === 'tool_use') console.error(`  ${block.name} ${JSON.stringify(block.input).slice(0, 100)}`);
+        if (block.type === 'tool_use') console.error(`  ${block.name} ${JSON.stringify(block.input).slice(0, 100).replaceAll(repoRoot, '')}`);
       }
     }
     if (message.type === 'result') result = message;
